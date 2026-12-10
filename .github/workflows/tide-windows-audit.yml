@@ -1,0 +1,51 @@
+name: TIDE Windows package audit
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  inspect-source:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect uploaded TIDE archive
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE 'TIDE-WINDOWS-DISTRIBUTION-1.0-REPO-UPLOAD.zip'
+          if (!(Test-Path $archive)) { throw "TIDE source archive not found: $archive" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            $rows = foreach ($entry in $zip.Entries) {
+              [pscustomobject]@{
+                Path = $entry.FullName
+                Size = $entry.Length
+                CompressedSize = $entry.CompressedLength
+              }
+            }
+            $rows | Sort-Object Path | Export-Csv "$env:GITHUB_WORKSPACE\archive-manifest.csv" -NoTypeInformation -Encoding UTF8
+            "ARCHIVE_ENTRIES=$($rows.Count)"
+            "TOP_LEVEL:"
+            $rows | ForEach-Object { ($_.Path -split '/')[0] } | Sort-Object -Unique
+            "BUILD_AND_RUNTIME_FILES:"
+            $rows | Where-Object { $_.Path -match '(?i)(readme|requirements|pyproject|package\.json|vite\.config|electron|tauri|\.spec$|\.iss$|\.wxs$|\.ps1$|\.bat$|\.cmd$|\.yml$|\.yaml$|\.toml$|\.json$)' } | Select-Object -First 250 | Format-Table -AutoSize
+          } finally {
+            $zip.Dispose()
+          }
+
+      - name: Upload source manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: tide-source-audit-manifest
+          path: archive-manifest.csv
+          if-no-files-found: error
+          retention-days: 14
